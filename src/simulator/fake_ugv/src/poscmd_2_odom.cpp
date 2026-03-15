@@ -16,7 +16,7 @@
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/kdtree/kdtree_flann.h>
 
-#include "tank_sdk/TankCMD.h"
+#include <tank_sdk/TankCMD.h>
 
 using namespace std;
 

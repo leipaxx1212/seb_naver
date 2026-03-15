@@ -33,6 +33,11 @@ include_directories(
 )
 
 add_executable (kimatic_simulator_node src/poscmd_2_odom.cpp )
+add_dependencies(kimatic_simulator_node
+  ${catkin_EXPORTED_TARGETS}
+  tank_sdk_generate_messages_cpp
+)
+
 target_link_libraries(kimatic_simulator_node
   ${catkin_LIBRARIES}
   ${PCL_LIBRARIES}

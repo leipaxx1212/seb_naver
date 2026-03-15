@@ -1,0 +1,11 @@
+build/
+devel/
+install/
+log/
+.vscode/
+__pycache__/
+*.pyc
+*.o
+*.so
+*.a
+*.ptx
