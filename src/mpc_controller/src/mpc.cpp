@@ -1,6 +1,14 @@
 #include "mpc/mpc.h"
- 
+#include <streambuf>
+
 using namespace std;
+
+// Null stream buffer to suppress CasADi solver verbose output
+struct NullBuf : public std::streambuf {
+    int overflow(int c) override { return c; }
+};
+static NullBuf null_buf;
+static std::ostream null_stream(&null_buf);
  
 void MPC::init(ros::NodeHandle &nh)
 {
@@ -240,17 +248,10 @@ void MPC::getCmd(void)
 {
     nlp = casadi::Opti();
     casadi::Dict options;
-    casadi::Dict qp_options;
-    options["print_status"] = false;
     options["print_time"] = false;
     options["print_header"] = false;
     options["print_iteration"] = false;
-    options["verbose"] = false;
-    options["verbose_init"] = false;
-    qp_options["printLevel"] = "none";
-    qp_options["sparse"] = true;
-    qp_options["error_on_fail"] = false;
-    options["qpsol_options"] = qp_options;
+    options["print_out"] = false;
         
     X = nlp.variable(3, Npre);
     U = nlp.variable(2, Npre);
@@ -293,13 +294,15 @@ void MPC::getCmd(void)
     nlp.set_value(X_0, x_0);
     nlp.set_initial(X, X_sol);
     nlp.set_initial(U, U_sol);
-    nlp.solver("sqpmethod", options);
+    nlp.solver("qrsqp", options);
     nlp.minimize(J);
 
-
+    // Suppress CasADi verbose output (redirects cout during solve)
+    std::streambuf* saved_cout = std::cout.rdbuf(null_stream.rdbuf());
     try
     {
         const casadi::OptiSol sol = nlp.solve();
+        std::cout.rdbuf(saved_cout);
 
         X_sol = sol.value(X);
         U_sol = sol.value(U);
@@ -310,11 +313,8 @@ void MPC::getCmd(void)
     }
     catch(const std::exception& e)
     {
-        // ROS_INFO_STREAM("Initial or symbolic values of X:\n" << nlp.debug().value(X));
-        // ROS_INFO_STREAM("Initial or symbolic values of U:\n" << nlp.debug().value(U));
-        // ROS_WARN_STREAM("Failed with initial X: " << X_sol);
-        // ROS_WARN_STREAM("Failed with initial U: " << U_sol);
-        // ROS_WARN("solver error, but we ignore.");
+        std::cout.rdbuf(saved_cout);
+        ROS_WARN_STREAM_ONCE("MPC solver exception: " << e.what());
     }
     
     drawRefPath();

@@ -652,7 +652,15 @@ namespace se2_grid
         grad(0) *= resolution_pos_inv;
       }
 
-      return true;        
+      // If interpolation produced non-finite result (e.g. Inf-Inf from
+      // unobserved cells), fall back so the caller returns 0 safely.
+      if (!std::isfinite(value) || !std::isfinite(grad(0)) || !std::isfinite(grad(1)))
+      {
+        grad.setZero();
+        return false;
+      }
+
+      return true;
     }
 
     inline bool getCubicConvolutionInterpolated(const std::string& layer, const Eigen::Vector3d& pos, float& value) const

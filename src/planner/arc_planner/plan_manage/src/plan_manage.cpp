@@ -65,6 +65,41 @@ bool PlanManager::process(){
     Eigen::Vector4d iniFs, finFs;
     iniFs = start_state_;
     finFs = end_state_;
+
+    // Project goal into local map if it lies outside (receding-horizon planning)
+    {
+        Eigen::Vector2d map_min, map_max;
+        sdf_grid_map_->getMapRange(map_min, map_max);
+        double margin = 0.5;
+        // Skip planning if map not yet initialized (default-constructed SE2Grid has zero range)
+        if ((map_max - map_min).norm() < 0.1) {
+            ROS_WARN_THROTTLE(5.0, "SE2Grid map not yet initialized, skipping plan");
+            return false;
+        }
+        bool goal_outside = finFs[0] < map_min[0]+margin || finFs[0] > map_max[0]-margin ||
+                            finFs[1] < map_min[1]+margin || finFs[1] > map_max[1]-margin;
+        if (goal_outside) {
+            Eigen::Vector2d dir = (finFs.head(2) - iniFs.head(2));
+            double dist = dir.norm();
+            if (dist > 0.01) {
+                dir /= dist;
+                // Walk along direction until we hit the map boundary (minus margin)
+                double reach_x = dir[0] > 0 ? (map_max[0]-margin - iniFs[0]) / dir[0]
+                                             : (dir[0] < 0 ? (map_min[0]+margin - iniFs[0]) / dir[0] : 1e9);
+                double reach_y = dir[1] > 0 ? (map_max[1]-margin - iniFs[1]) / dir[1]
+                                             : (dir[1] < 0 ? (map_min[1]+margin - iniFs[1]) / dir[1] : 1e9);
+                double t = std::min({reach_x, reach_y, dist}) * 0.90; // 90% of boundary dist
+                t = std::max(t, 0.5); // at least 0.5m
+                finFs[0] = iniFs[0] + dir[0] * t;
+                finFs[1] = iniFs[1] + dir[1] * t;
+                finFs[2] = atan2(end_state_[1] - iniFs[1], end_state_[0] - iniFs[0]); // yaw toward global goal
+                ROS_INFO("Goal projected from (%.1f,%.1f) to (%.1f,%.1f) [map range x:(%.1f,%.1f) y:(%.1f,%.1f)]",
+                         end_state_[0], end_state_[1], finFs[0], finFs[1],
+                         map_min[0], map_max[0], map_min[1], map_max[1]);
+            }
+        }
+    }
+
     std::cout<<"start_state_ "<<start_state_.transpose()<<std::endl;
     std::cout<<"end_state_ "<<end_state_.transpose()<<std::endl;
     std::vector<Eigen::Vector4d> start_goal;

@@ -257,13 +257,13 @@ namespace se2_grid
       return 0.0;
     }
 
-    float SE2Grid::getValueGrad(const std::string& layer, const Eigen::Vector3d& pos, Eigen::Vector3d& grad, 
+    float SE2Grid::getValueGrad(const std::string& layer, const Eigen::Vector3d& pos, Eigen::Vector3d& grad,
                                 InterpolationMethods interpolationMethod) const
     {
       bool skipNextSwitchCase = false;
       switch (interpolationMethod)
       {
-        case InterpolationMethods::INTER_CUBIC_CONVOLUTION: 
+        case InterpolationMethods::INTER_CUBIC_CONVOLUTION:
         {
           float value;
           if (getCubicConvolutionInterpolated(layer, pos, value))
@@ -300,10 +300,9 @@ namespace se2_grid
           {
             return value;
           }
-          else 
+          else
           {
             interpolationMethod = InterpolationMethods::INTER_NEAREST;
-            std::cout<<"\033[33m Linear fail, using Nearest. \033[0m"<<std::endl;
           }
           [[fallthrough]];
         }
@@ -312,14 +311,20 @@ namespace se2_grid
           Eigen::Array3i index;
           if (pos2Index(pos, index))
           {
-            return at(layer, index);
+            float val = at(layer, index);
+            if (!std::isfinite(val))
+            {
+              grad.setZero();
+              return 0.0;
+            }
+            return val;
           }
           break;
         }
-        default:
-          std::cout<<"\033[31m Nearest fail, Pos out of map, return 0. \033[0m"<<std::endl;
+        default:;
       }
 
+      grad.setZero();
       return 0.0;
     }
 

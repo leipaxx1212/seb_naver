@@ -216,6 +216,22 @@ namespace terrain_analyzer
                     position_map,
                     verbose);
         
+        // Replace NaN cells with 0 before propagating (flat-terrain default).
+        // NaN occurs where no LiDAR returns hit (e.g. open sky, no floor).
+        normal_x = normal_x.array().isNaN().select(0.0f, normal_x);
+        normal_y = normal_y.array().isNaN().select(0.0f, normal_y);
+        fused_map["risk"][0] = fused_map["risk"][0].array().isNaN().select(0.0f, fused_map["risk"][0]);
+
+        // Copy SO2 layers (risk, zbx, zby) from slice 0 to all yaw slices.
+        // The GPU only writes slice [0]; leaving others as NaN causes NaN
+        // gradients in the trajectory optimizer (linear interpolation across yaw).
+        int yaw_size = fused_map.getSizeYaw();
+        for (int k = 0; k < yaw_size; k++) {
+            fused_map["risk"][k] = fused_map["risk"][0];
+            fused_map["zbx"][k] = normal_x;
+            fused_map["zby"][k] = normal_y;
+        }
+
         if (verbose)
         {
             fused_map.setPosition(position_map.cast<double>());

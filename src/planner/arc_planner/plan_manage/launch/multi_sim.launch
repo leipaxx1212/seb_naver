@@ -4,12 +4,12 @@
     <arg name="car_width" value="0.5"/>
     <arg name="car_length" value="0.5"/>
     
-    <arg name="init_x" value="3.05"/>
-    <arg name="init_y" value="0.5"/>
-    <arg name="init_z" value="2.8"/>  
+    <arg name="init_x" value="0.0"/>
+    <arg name="init_y" value="0.0"/>
+    <arg name="init_z" value="0.0"/>
     <arg name="init_yaw" value="0.0"/>
 
-    <arg name="target_x" value="32.0"/>
+    <arg name="target_x" value="15.0"/>
     <arg name="target_y" value="0.0"/>
     <arg name="target_yaw" value="0.0"/>
 
@@ -19,7 +19,28 @@
     <arg name="cmd_topic" value="/car_0/cmd"/>
     <arg name="traj_topic" value="/car_0/minco_traj"/>
 
-    <node name="rviz" pkg="rviz" type="rviz" args="-d $(find plan_manage)/launch/multi_sim.rviz" required="true" />
+    <!-- rviz -->
+    <node name="rviz" pkg="rviz" type="rviz" args="-d $(find plan_manage)/launch/multi_sim.rviz" />
+
+    <!-- goal publisher disabled: use RViz 2D Nav Goal button to set targets manually -->
+    <!-- <node pkg="map_generator" name="goal_publisher" type="goal_publisher.py" output="screen">
+        <param name="target_x"  value="$(arg target_x)"/>
+        <param name="target_y"  value="$(arg target_y)"/>
+        <param name="target_yaw" value="$(arg target_yaw)"/>
+        <param name="retry_interval" value="8.0"/>
+    </node> -->
+
+    <!-- map generator: flat ground with random pillar obstacles -->
+    <node pkg="map_generator" name="map_generator_easy" type="map_generator_easy.py" output="screen" respawn="true">
+        <param name="map/x_size" value="40"/>
+        <param name="map/y_size" value="40"/>
+        <param name="map/z_size" value="3"/>
+        <param name="map/resolution" value="0.1"/>
+        <param name="map/add_floor" value="false"/>
+        <param name="map/add_ceiling" value="false"/>
+        <param name="sensing/rate" value="1.0"/>
+    </node>
+
     <!-- laser simulator -->
     <node pkg="laser_simulator" type="laser_sim_node" name="car_$(arg car_id)_laser_simulator" output="screen">
         <param name="car_id" value="$(arg car_id)" />
@@ -40,9 +61,8 @@
 
     <!-- kimatic simulator -->
     <node pkg="kimatic_simulator" name="car_$(arg car_id)_ugv_kimatic_simulator" type="kimatic_simulator_node" output="screen">
-        <!-- <param name="map_name" value="RockyDesertMesh.pcd" /> -->
         <param name="map_name" value="processed_map_1.pcd" />
-        <param name="max_height" value="0.05" />  <!--0.3-->
+        <param name="max_height" value="0.0" />
         <param name="init_x" value="$(arg init_x)"/>
         <param name="init_y" value="$(arg init_y)"/>
         <param name="init_z" value="$(arg init_z)"/>
@@ -88,7 +108,7 @@
         <!-- maximum velocity and acceleration the car will reach -->
         <arg name="max_vel" value="2.0" />
         <arg name="max_acc" value="0.5" />
-        <arg name="max_cur" value="0"/>
+        <arg name="max_cur" value="0.3"/>
     </include>
 
   </launch>

@@ -11,17 +11,16 @@
     </include>
 
         
-    <!-- <include file="$(find kinematics_simulator)/launch/run_simulator.launch">
-        <arg name="car_id" value="$(arg car_id)" />
-        <arg name="odom_topic" value="/car_$(arg car_id)/odometry" />
-        <arg name="cmd_topic" value="/car_$(arg car_id)/command" />
-        <arg name="mesh_topic" value="/car_$(arg car_id)/mesh" />
-
-        <arg name="init_x" value="$(arg init_x)"/>
-        <arg name="init_y" value="$(arg init_y)"/>
-        <arg name="init_yaw" value="$(arg init_yaw)"/>
-
-    </include> -->
+    <node pkg="kimatic_simulator" type="kimatic_simulator_node" name="car_$(arg car_id)_kimatic_simulator" output="screen">
+        <param name="init_x"    value="$(arg init_x)"/>
+        <param name="init_y"    value="$(arg init_y)"/>
+        <param name="init_z"    value="0.0"/>
+        <param name="init_yaw"  value="$(arg init_yaw)"/>
+        <param name="map_name"  value="processed_map_1.pcd"/>
+        <remap from="~command"   to="/car_$(arg car_id)/command"/>
+        <remap from="~odometry"  to="/car_$(arg car_id)/odometry"/>
+        <remap from="~marker"    to="/car_$(arg car_id)/mesh"/>
+    </node>
 
     <!-- <include file="$(find mpc)/launch/test_mpc.launch">
         <arg name="car_id" value="$(arg car_id)"/>

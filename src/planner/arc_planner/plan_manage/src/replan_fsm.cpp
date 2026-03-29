@@ -120,8 +120,16 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
             ros::Time t1 = ros::Time::now();
             planner_.setInitStateAndInput(init_state_, start_time);
             planner_.setParkingEnd(end_pt_);
-            if(!planner_.process()){
-                break;
+            bool plan_ok = false;
+            try {
+                plan_ok = planner_.process();
+            } catch (const std::exception& e) {
+                ROS_WARN("planner_.process() threw: %s (map not ready?)", e.what());
+            }
+            if(!plan_ok){
+                changeFSMExecState(WAIT_TARGET, "FSM");
+                have_target_ = false;
+                goto force_return;
             }
             ros::Time t2 = ros::Time::now();
             double time_spent_in_planning = (t2 - t1).toSec();
@@ -139,7 +147,7 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
         case REPLAN_TRAJ:
         {
             // reach end
-            if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2) < 0.15 && abs(cur_vel_) < 0.05))
+            if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2)) < 0.15 && abs(cur_vel_) < 0.05)
             {
                 changeFSMExecState(WAIT_TARGET, "FSM");
                 have_target_ = false;
@@ -197,10 +205,10 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
         case EXEC_TRAJ:
         {
             ros::Time t_now = ros::Time::now();
-            // if(((cur_pos_ - init_state_.head(2)).norm() > 2.0 || (t_now.toSec() - start_world_time_) > 4.5) && (cur_pos_ - end_pt_.head(2)).norm() > 2.0)
-            // {
-            //     changeFSMExecState(REPLAN_TRAJ, "FSM");
-            // }
+            if((t_now.toSec() - start_world_time_) > 4.5 && (cur_pos_ - end_pt_.head(2)).norm() > 2.0)
+            {
+                changeFSMExecState(REPLAN_TRAJ, "FSM");
+            }
 
             // if((collision_with_obs_) && t_now.toSec() - start_world_time_ > TIME_BUDGET) // make sure the new trajectory have been executed and then replan
             // {
@@ -208,7 +216,7 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
             //     collision_with_obs_ = false;
             //     break;
             // }
-            if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2) < 0.15 && abs(cur_vel_) < 0.05))
+            if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2)) < 0.15 && abs(cur_vel_) < 0.05)
             {
                 changeFSMExecState(WAIT_TARGET, "FSM");
                 have_target_ = false;

@@ -15,20 +15,20 @@ phimax: 0.785 #0.34
 
 traj_res:                 6
 past:                     7
-rho:                      1.0
-rho_max:                  1000.0
-gamma:                    1.0
+rho:                      5.0    # moderate initial penalty — navigable cost landscape; too-large rho causes huge initial costs that stall line search
+rho_max:                  200.0
+gamma:                    0.5    # 50% growth per outer iter (5→7.5→11.25→…→200) — fast enough to tighten constraints, slow enough to avoid explosion
 mem_size:                 256
 g_epsilon:                1.0e-3
 min_step:                 1.0e-32
 delta:                    1.0e-6
 max_iterations:           20000
-amlMaxIter:               100
+amlMaxIter:               40     # 40 outer iters — enough for rho to grow 5→200 over ~10 doublings with gamma=0.5
 
 penaWei:                  1000.0
 esdfWei:                  0.1
 
-pieceTime:                0.7
+pieceTime:                3.0  # was 0.7; need ≥ 2.25 so vx_peak = 1.5*Rds/dts < vmax=1.0 (with Rds up to 1.5m)
 miniS:                    0.1
 # safeMargin:               0.25 #0.15+0.05
 # conpts:                   [[0.15, 0.0], [0.3, -0.00]]

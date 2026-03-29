@@ -107,9 +107,8 @@ namespace terrain_analyzer
                         for (int i=0; i<mat.rows(); i++)
                             for (int j=0; j<mat.cols(); j++)
                             {
-                                if (isnan(mat(i, j)))
-                                    continue;
-                                if (mat(i, j) > threshold_)
+                                // NaN = unobserved → treat as free (unknown=free assumption)
+                                if (!(mat(i, j) <= threshold_))
                                     mati(i, j) = 1;
                             }
                     }
@@ -132,7 +131,8 @@ namespace terrain_analyzer
                     for (int i=0; i<mat.rows(); i++)
                         for (int j=0; j<mat.cols(); j++)
                         {
-                            if (mat(i, j) > threshold_)
+                            // NaN = unobserved → treat as free (unknown=free assumption)
+                            if (!(mat(i, j) <= threshold_))
                                 mati(i, j) = 1;
                         }
                     Eigen::MatrixXf res;

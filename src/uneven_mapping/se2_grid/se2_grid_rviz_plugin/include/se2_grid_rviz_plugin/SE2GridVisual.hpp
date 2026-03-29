@@ -10,7 +10,6 @@
 
 namespace Ogre
 {
-    class Vector3;
     class Quaternion;
     class ManualObject;
     class ColourValue;
