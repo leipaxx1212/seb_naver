@@ -1,5 +1,7 @@
 #include "mpc/mpc.h"
 #include <streambuf>
+#include <unistd.h>
+#include <fcntl.h>
 
 using namespace std;
 
@@ -297,11 +299,19 @@ void MPC::getCmd(void)
     nlp.solver("qrsqp", options);
     nlp.minimize(J);
 
-    // Suppress CasADi verbose output (redirects cout during solve)
+    // Suppress CasADi verbose output: redirect fd-level stdout so C printf inside CasADi is silenced
+    int saved_stdout_fd = dup(STDOUT_FILENO);
+    int devnull_fd = open("/dev/null", O_WRONLY);
+    fflush(stdout);
+    dup2(devnull_fd, STDOUT_FILENO);
+    close(devnull_fd);
     std::streambuf* saved_cout = std::cout.rdbuf(null_stream.rdbuf());
     try
     {
         const casadi::OptiSol sol = nlp.solve();
+        fflush(stdout);
+        dup2(saved_stdout_fd, STDOUT_FILENO);
+        close(saved_stdout_fd);
         std::cout.rdbuf(saved_cout);
 
         X_sol = sol.value(X);
@@ -313,6 +323,9 @@ void MPC::getCmd(void)
     }
     catch(const std::exception& e)
     {
+        fflush(stdout);
+        dup2(saved_stdout_fd, STDOUT_FILENO);
+        close(saved_stdout_fd);
         std::cout.rdbuf(saved_cout);
         ROS_WARN_STREAM_ONCE("MPC solver exception: " << e.what());
     }

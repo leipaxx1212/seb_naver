@@ -21,6 +21,7 @@ void ReplanFSM::init(ros::NodeHandle &nh)
     sdf_grid_ptr_.reset(new se2_grid::SE2Grid);
     planner_.init(nh, se2_grid_ptr_, sdf_grid_ptr_);
     
+    status_pub_ = nh_.advertise<visualization_msgs::Marker>("/planner/status_text", 1, true);
     odom_sub_    = nh_.subscribe(odom_topic_, 100, &ReplanFSM::OdomCallback, this);
     parking_sub_ = nh_.subscribe("/move_base_simple/goal", 1, &ReplanFSM::ParkingCallback, this);
     sdf_grid_sub_ = nh_.subscribe("/car_"+std::to_string(car_id_)+"_terrain_analyzer/sdf_map", 10, &ReplanFSM::MapCallback, this);
@@ -68,10 +69,17 @@ void ReplanFSM::ParkingCallback(const geometry_msgs::PoseStamped &msg)
     init_state_.head(2) = cur_pos_;
     init_state_(2) = cur_yaw_;
     init_state_(3) = cur_vel_;
-    end_pt_ << msg.pose.position.x, msg.pose.position.y, 
-            2.0 * atan2(msg.pose.orientation.z, msg.pose.orientation.w), 1.0e-2;
+    // Use the approach direction (car→goal) as the terminal yaw, consistent with
+    // what plan_manage.cpp will use for finFs[2]. This ensures the stop-condition
+    // yaw check matches the actual planned terminal heading.
+    double goal_dx = msg.pose.position.x - cur_pos_(0);
+    double goal_dy = msg.pose.position.y - cur_pos_(1);
+    double approach_yaw = (std::hypot(goal_dx, goal_dy) > 0.1)
+                          ? atan2(goal_dy, goal_dx) : cur_yaw_;
+    end_pt_ << msg.pose.position.x, msg.pose.position.y, approach_yaw, 1.0e-2;
+    plan_fail_count_ = 0;  // reset retry counter for new goal
     have_target_ = true;
-    planner_.setTarget(msg.pose.position.x,msg.pose.position.y,end_pt_(3));
+    planner_.setTarget(msg.pose.position.x, msg.pose.position.y, end_pt_(3));
     changeFSMExecState(SEQUENTIAL_START, "FSM");
 
 }
@@ -86,6 +94,10 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
       if (!have_target_)
       {
         std::cout << "wait for goal or trigger." << std::endl;
+        // Keep "Goal reached!" visible for 5 seconds before overwriting with "Waiting"
+        if ((ros::Time::now() - last_goal_reached_time_).toSec() > 5.0) {
+            publishStatus("Waiting for 2D Nav Goal", 0.7f, 0.7f, 0.7f);
+        }
       }
       fsm_num = 0;
     }
@@ -112,6 +124,14 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
 
         case SEQUENTIAL_START:
         {
+            // Show planning or retry status depending on attempt number
+            if (plan_fail_count_ == 0) {
+                publishStatus("Planning trajectory...", 1.0f, 0.9f, 0.0f);       // yellow
+            } else {
+                char buf[64];
+                snprintf(buf, sizeof(buf), "Retrying (%d/3)...", plan_fail_count_);
+                publishStatus(buf, 1.0f, 0.6f, 0.0f);  // orange
+            }
             init_state_ << cur_pos_, cur_yaw_, cur_vel_;
 
             double start_time = ros::Time::now().toSec() + TIME_BUDGET;
@@ -127,10 +147,22 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
                 ROS_WARN("planner_.process() threw: %s (map not ready?)", e.what());
             }
             if(!plan_ok){
-                changeFSMExecState(WAIT_TARGET, "FSM");
-                have_target_ = false;
+                plan_fail_count_++;
+                if(plan_fail_count_ < 4) {
+                    // Keep have_target_=true so WAIT_TARGET immediately retries
+                    ROS_WARN("Planning failed (attempt %d/3), retrying...", plan_fail_count_);
+                    changeFSMExecState(WAIT_TARGET, "FSM");
+                } else {
+                    ROS_WARN("Planning failed 3 times for this goal, giving up.");
+                    plan_fail_count_ = 0;
+                    have_target_ = false;
+                    publishStatus("Planning FAILED - set a new goal", 1.0f, 0.1f, 0.1f);  // red
+                    changeFSMExecState(WAIT_TARGET, "FSM");
+                }
                 goto force_return;
             }
+            plan_fail_count_ = 0;  // reset on success
+            publishStatus("Executing trajectory", 0.1f, 1.0f, 0.1f);  // green
             ros::Time t2 = ros::Time::now();
             double time_spent_in_planning = (t2 - t1).toSec();
             if(TIME_BUDGET > time_spent_in_planning)
@@ -149,10 +181,13 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
             // reach end
             if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2)) < 0.15 && abs(cur_vel_) < 0.05)
             {
+                last_goal_reached_time_ = ros::Time::now();
+                publishStatus("Goal reached!", 0.2f, 0.8f, 1.0f);  // cyan
                 changeFSMExecState(WAIT_TARGET, "FSM");
                 have_target_ = false;
                 goto force_return;
             }
+            publishStatus("Replanning...", 1.0f, 0.9f, 0.0f);  // yellow
             ros::Time t_now = ros::Time::now();
             double replan_start_time = t_now.toSec() + TIME_BUDGET + 2.0;
             start_world_time_ = replan_start_time;
@@ -196,6 +231,7 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
                 ROS_ERROR("Out of time budget! %f ",time_spent_in_planning);
             }
             planner_.publishSimTraj2Controller();
+            publishStatus("Executing trajectory", 0.1f, 1.0f, 0.1f);  // green
             traj_start_time_ = ros::Time::now();
             changeFSMExecState(EXEC_TRAJ, "FSM");
 
@@ -218,6 +254,8 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
             // }
             if((cur_pos_ - end_pt_.head(2)).norm() < 1.0 && abs(cur_yaw_ - end_pt_(2)) < 0.15 && abs(cur_vel_) < 0.05)
             {
+                last_goal_reached_time_ = ros::Time::now();
+                publishStatus("Goal reached!", 0.2f, 0.8f, 1.0f);  // cyan
                 changeFSMExecState(WAIT_TARGET, "FSM");
                 have_target_ = false;
                 goto force_return;
@@ -228,6 +266,30 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
     }
     force_return:;
     exec_timer_.start();
+}
+
+void ReplanFSM::publishStatus(const std::string& text, float r, float g, float b)
+{
+    visualization_msgs::Marker m;
+    m.header.frame_id = "map";
+    m.header.stamp    = ros::Time::now();
+    m.ns   = "planner_status";
+    m.id   = 0;
+    m.type = visualization_msgs::Marker::TEXT_VIEW_FACING;
+    m.action = visualization_msgs::Marker::ADD;
+    // Float above the car's current position
+    m.pose.position.x = cur_pos_(0);
+    m.pose.position.y = cur_pos_(1);
+    m.pose.position.z = 1.5;
+    m.pose.orientation.w = 1.0;
+    m.scale.z = 0.6;  // text height in metres
+    m.color.r = r;
+    m.color.g = g;
+    m.color.b = b;
+    m.color.a = 1.0;
+    m.text = text;
+    m.lifetime = ros::Duration(0);  // persistent until updated
+    status_pub_.publish(m);
 }
 
 void ReplanFSM::changeFSMExecState(FSM_EXEC_STATE new_state, std::string pos_call)

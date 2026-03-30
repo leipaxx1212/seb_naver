@@ -220,6 +220,14 @@ Visualization Manager:
       Value: false
     - Class: rviz/Marker
       Enabled: true
+      Marker Topic: /planner/status_text
+      Name: PlannerStatus
+      Namespaces:
+        planner_status: true
+      Queue Size: 5
+      Value: true
+    - Class: rviz/Marker
+      Enabled: true
       Marker Topic: /predict_path
       Name: Marker
       Namespaces:

@@ -57,6 +57,7 @@ class TrajOpt{
         double totalCost;
         std::string name_;
         int diag_cb_count_ = 0; // diagnostic print counter, reset per optimization run
+        bool nan_detected_ = false; // set when cost function detects NaN; triggers earlyExit → abort outer loop
         std::vector<std::vector<Eigen::MatrixXd>> hPoly_container_;
     public:
         TrajOpt(){
@@ -228,6 +229,7 @@ class TrajOpt{
             //     std::cout << "angles: "<<angles[i]<<std::endl;}
             // }
             diag_cb_count_ = 0; // reset per-run diagnostic counter
+            nan_detected_ = false;
             lbfgs::lbfgs_parameter_t lbfgs_params;
             lbfgs_params.mem_size = config_->mem_size;//128
             lbfgs_params.past = config_->past; //3
@@ -244,47 +246,34 @@ class TrajOpt{
             iter_wxx = 0;
             double t1 = ros::Time::now().toSec();
             int iter = 0;
-            double prev_outer_cost = std::numeric_limits<double>::infinity();
-            int diverge_count = 0;
             while(true){
                 int result = lbfgs::lbfgs_optimize(
                 x,
                 final_cost,
                 TrajOpt::almCostFunctionCallback,
-                NULL,
-                NULL,
+                NULL,                 // stepbound callback (unused)
+                TrajOpt::earlyExit,   // progress callback: aborts immediately when nan_detected_ is set
                 this,
                 lbfgs_params);
+                if (nan_detected_) {
+                    ROS_WARN_THROTTLE(1.0, "NaN/Inf detected in gradient/cost, aborting optimization");
+                    return 0;
+                }
                 if (result == lbfgs::LBFGS_CONVERGENCE ||
                 result == lbfgs::LBFGS_CANCELED ||
                 result == lbfgs::LBFGS_STOP||result == lbfgs::LBFGSERR_MAXIMUMITERATION)
                 {
                 // ROS_INFO_STREAM("se2 trajectory generation success! cost: " << final_cost );
-                diverge_count = 0;
                 }
                 else if (result == lbfgs::LBFGSERR_MAXIMUMLINESEARCH){
-                    // Trend-based divergence check: abort only if costs are growing
-                    // dramatically across multiple consecutive outer ALM iterations.
-                    // A high cost on iter 0 is normal (large rho * constraint violation);
-                    // what matters is whether it's getting WORSE, not whether it's large.
-                    if (iter > 0 && std::isfinite(prev_outer_cost) &&
-                        final_cost > prev_outer_cost * 50.0) {
-                        diverge_count++;
-                        if (diverge_count >= 2) {
-                            ROS_WARN_THROTTLE(1.0, "ALM cost diverging (%.3e->%.3e), aborting", prev_outer_cost, final_cost);
-                            return 0;
-                        }
-                    } else {
-                        diverge_count = 0;
-                    }
-                    ROS_WARN_THROTTLE(1.0, "Lbfgs: max line-search evals iter=%d (cost=%.3e)", iter, final_cost);
+                    ROS_WARN("Lbfgs: The line-search routine reaches the maximum number of evaluations.");
+                    return 0;
                 }
                 else
                 {
                     ROS_WARN("Solver error. Return = %d, %s. Skip this planning.", result, lbfgs::lbfgs_strerror(result));
                     return 0;
                 }
-                prev_outer_cost = final_cost;
                 updateDualVar();
                 if(ifConvergence()){
                     ROS_WARN_STREAM("Convergence! iter: "<<iter);
@@ -312,10 +301,11 @@ class TrajOpt{
                             const int k,
                             const int ls)
         {
-            ROS_INFO_STREAM("x: " << x.transpose());
-            ROS_INFO_STREAM("g: " << g.transpose());
-            ROS_INFO_STREAM("step: " << step);
-            ROS_INFO_STREAM("");
+            TrajOpt *opt = reinterpret_cast<TrajOpt *>(instance);
+            // Abort L-BFGS if cost function detected NaN/Inf — signals nan_detected_ flag
+            if (opt->nan_detected_) {
+                return 1; // triggers LBFGS_CANCELED in the outer caller
+            }
             return 0;
         }
         static inline double almCostFunctionCallback(void *func_data, const Eigen::VectorXd &x, Eigen::VectorXd &grad){
@@ -514,8 +504,10 @@ class TrajOpt{
             }
             if (!std::isfinite(totalcost)) {
                 ROS_WARN_STREAM_ONCE("NaN/Inf total cost: " << totalcost << " — returning 1e30 as sentinel");
-                // Return large finite value so line-search backtracks (0.0 was fooling Armijo condition).
-                // Do NOT clip to 0: that made the line-search accept a garbage step as "great improvement".
+                // Set flag so earlyExit callback aborts L-BFGS on this iteration.
+                // Without this, L-BFGS continues with 1e30 cost and zeroed gradient
+                // (looks like a flat minimum), running all 40 outer iterations uselessly.
+                opt->nan_detected_ = true;
                 totalcost = 1e30;
             }
             // Diagnostic: print gradient norm on first few calls per optimization run
@@ -685,9 +677,7 @@ class TrajOpt{
             std::vector<Eigen::Vector3d> terrain_grads;
             double vel_snorm, vel_snorm_inv, vel_snorm_sigl, vel_snorm_sigl_inv, vlon_sigl_inv, vel_norm;
             Eigen::Vector3d pos_se2;
-            // Use miniS (min speed) as denominator floor: curvature is meaningless below miniS,
-            // and delta_sigl=1e-5 caused cur to reach ~1e+70 from numerical noise in vel, blowing up cost.
-            double delta_sigl = 0.1;
+            double delta_sigl = 1e-5;
 
             gdC2c_2d.resize(6 * N, 2);
             gdC2c_2d.setZero();
@@ -751,9 +741,7 @@ class TrajOpt{
                     cur = (vel[0]*acc[1] - acc[0]*vel[1]);
                     rotR << vel[0], -vel[1],
                             vel[1],  vel[0];
-                    double vel_norm_safe = vel.norm() + delta_sigl;
-                    double vel_snorm_safe = vel.squaredNorm() + delta_sigl;
-                    rotR = (sg * rotR) / vel_norm_safe;
+                    rotR = (sg * rotR) / vel.norm();
                     realVel = vel * ds;
                     realAcc = dds * vel + ds*acc*ds;
                     realJerk = ddds * vel + acc * dds * ds +2.0 * ds * acc * dds + ds * ds * ds * jerk;
@@ -792,8 +780,8 @@ class TrajOpt{
                     ax_body = acc_local_dt.dot(vel_local_dt) / vel_local_norm * inv_cos_vphix + gravity * sin_phix;
 
                     Eigen::Vector2d acc_cross(acc(1), - acc(0));
-                    ay_body = vel.dot(acc_cross) / vel_norm_safe * ds * ds * inv_cos_vphiy + gravity * sin_phiy;
-                    wz = ( vel_local_dt(0) * acc_local_dt(1) - vel_local_dt(1) * acc_local_dt(0)) / vel_snorm_safe * inv_cos_xi;
+                    ay_body = vel.dot(acc_cross) / vel.norm() * ds * ds * inv_cos_vphiy + gravity * sin_phiy;
+                    wz = ( vel_local_dt(0) * acc_local_dt(1) - vel_local_dt(1) * acc_local_dt(0)) / vel.squaredNorm() * inv_cos_xi;
                     {
                         debugMinis = std::min(debugMinis, vel.norm());
                         double vionegV = miniS * miniS - vel.dot(vel);
@@ -814,7 +802,7 @@ class TrajOpt{
                     }
                     {
                         double curs = 100.0;
-                        cur = (vel[0]*acc[1] - acc[0]*vel[1]) / (vel_norm_safe * vel_norm_safe * vel_norm_safe) * inv_cos_xi * inv_cos_vphix;
+                        cur = (vel[0]*acc[1] - acc[0]*vel[1]) / (vel.norm() * vel.norm() * vel.norm()) * inv_cos_xi * inv_cos_vphix;
                         double cross = (vel[0]*acc[1] - acc[0]*vel[1]);
                         vioCur = curs*(cur*cur - kmax*kmax);
                         debugCur = std::max(debugCur, fabs(cur));
@@ -828,10 +816,10 @@ class TrajOpt{
                             Eigen::Vector2d gradViolaCa;
                             
                             gradViolaCv = curs *(
-                                          2*cross*Eigen::Vector2d(acc[1], -acc[0])/(vel_snorm_safe*vel_snorm_safe*vel_norm_safe) -
-                                          6*Eigen::Vector2d(vel[0], vel[1])*cross*cross/(vel_snorm_safe*vel_snorm_safe*vel_snorm_safe*vel_norm_safe)
+                                          2*cross*Eigen::Vector2d(acc[1], -acc[0])/(vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm()) -
+                                          6*Eigen::Vector2d(vel[0], vel[1])*cross*cross/(vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm())
                                             )* inv_cos_xi * inv_cos_vphix;
-                            gradViolaCa = curs * 2 * Eigen::Vector2d(-vel[1], vel[0]) * cross / (vel_snorm_safe*vel_snorm_safe*vel_norm_safe)* inv_cos_xi * inv_cos_vphix;
+                            gradViolaCa = curs * 2 * Eigen::Vector2d(-vel[1], vel[0]) * cross / (vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm())* inv_cos_xi * inv_cos_vphix;
                             gradVel += addAlmGradPro(swc, tmu, vioCur, gradViolaCv);
                             gradAcc += addAlmGradPro(swc, tmu, vioCur, gradViolaCa);
                         }
@@ -933,7 +921,7 @@ class TrajOpt{
                                 debugEsdf += esdfWei * pena;
                                 gradPos += esdfWei * penaD * (-1.0) * gradViolaSdpos;
                                 gradVel += esdfWei * penaD * (-1.0) *
-                                (sg * temp_l_Bl / vel_norm_safe - vel * (rotR * resPt).transpose() / vel_snorm_safe)
+                                (sg * temp_l_Bl / vel.norm() - vel * (rotR * resPt).transpose() / (vel.squaredNorm()) )
                                 * gradViolaSdpos;
                             }
                             
@@ -1003,8 +991,8 @@ class TrajOpt{
                     }
 
                     gradPos += grad_se2.head(2);
-                    gradVel(0) -= grad_se2(2) * vel(1) / vel_snorm_safe;
-                    gradVel(1) += grad_se2(2) * vel(0) / vel_snorm_safe;
+                    gradVel(0) -= grad_se2(2) * vel(1) / vel.squaredNorm();
+                    gradVel(1) += grad_se2(2) * vel(0) / vel.squaredNorm();
                     double gradResS = (gradPos.dot(vel) +
                                  gradVel.dot(acc) +
                                  gradAcc.dot(jerk) +

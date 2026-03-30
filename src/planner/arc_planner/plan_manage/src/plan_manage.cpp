@@ -92,11 +92,19 @@ bool PlanManager::process(){
                 t = std::max(t, 0.5); // at least 0.5m
                 finFs[0] = iniFs[0] + dir[0] * t;
                 finFs[1] = iniFs[1] + dir[1] * t;
-                finFs[2] = atan2(end_state_[1] - iniFs[1], end_state_[0] - iniFs[0]); // yaw toward global goal
                 ROS_INFO("Goal projected from (%.1f,%.1f) to (%.1f,%.1f) [map range x:(%.1f,%.1f) y:(%.1f,%.1f)]",
                          end_state_[0], end_state_[1], finFs[0], finFs[1],
                          map_min[0], map_max[0], map_min[1], map_max[1]);
             }
+        }
+
+        // Always set terminal heading as approach direction toward the goal position.
+        // RViz 2D Nav Goal arrows are often left at default yaw=0 (facing East) when users
+        // just click without dragging, which forces unnatural paths for side/behind goals.
+        // Using the approach direction gives KinoAstar the most natural terminal constraint.
+        Eigen::Vector2d goal_dir = finFs.head(2) - iniFs.head(2);
+        if (goal_dir.norm() > 0.1) {
+            finFs[2] = atan2(goal_dir[1], goal_dir[0]);
         }
     }
 
@@ -145,7 +153,10 @@ bool PlanManager::process(){
             initTotalduration += pt[2];
         }
         piece_nums = std::max(int(initTotalduration / timePerPiece + 0.5),1);
-        double dt = initTotalduration / piece_nums; 
+        // Ensure minimum 2 pieces: with piece_nums=1 there are 0 interior waypoints
+        // → only 2 optimization variables vs 56+ constraints → L-BFGS always fails for short goals.
+        if (piece_nums < 2) piece_nums = 2;
+        double dt = initTotalduration / piece_nums;
         refined_rt[i] = (initTotalduration / piece_nums);
         pnums.push_back(piece_nums);
 
@@ -162,24 +173,81 @@ bool PlanManager::process(){
         }
         basetime += initTotalduration;
     }
-    iniState2d << iniFs[0], refined_singuals[0] * cos(iniFs[2]), 0.0,
-                iniFs[1], refined_singuals[0] * sin(iniFs[2]), 0.0;
-    finState2d << finFs[0], refined_singuals[segnum-1] * cos(finFs[2]), 0.0,
-                finFs[1], refined_singuals[segnum-1] * sin(finFs[2]), 0.0;
-    PolyTrajOpt::TrajOpt refinedOpt;
-    int flagSs = refinedOpt.OptimizeSe2Trajectory(
-    iniState2d, finState2d, refined_rt,
-    refined_inPs_container, refined_gearPos,
-    refined_angles, se2_grid_map_, sdf_grid_map_,  config_, refined_singuals, vis_tool,"kinoastar");
-    if(!flagSs){
-        ROS_ERROR("OptimizeSe2Trajectory failed");
-        return false;
+    // Early reject degenerate paths where any piece time is too small for the optimizer
+    for (int i = 0; i < segnum; i++) {
+        if (refined_rt[i] < 0.06) {
+            ROS_WARN("Degenerate path: segment %d piece_time=%.4f <= gslar threshold, rejecting", i, refined_rt[i]);
+            return false;
+        }
     }
-    double max_cur = refinedOpt.getMaxCur();
-    optTraj = refinedOpt.getOptTraj();
+
+    // ---- Direct trajectory from KinoAstar samples (ALM optimizer bypassed) ----
+    optTraj.Traj_container.clear();
+    optTraj.etas.clear();
     optTraj.start_time = start_time_;
-    ROS_WARN_STREAM("dptraj total arc: "<<optTraj.getTotalArc());
-    ROS_WARN_STREAM("dptraj traj time: "<<optTraj.getTotalDuration());
+
+    const double tgt_speed = config_->vmax * 0.7;
+
+    double seg_t = 0.0;
+    for (int i = 0; i < segnum; i++) {
+        path_searching::FlatTrajData kino_traj = kino_trajs_.at(i);
+        double segDuration = 0.0;
+        for (const auto& pt : kino_traj.traj_pts)
+            segDuration += pt[2];
+
+        // Sample waypoints: N+1 points for pnums[i] pieces
+        int N = pnums[i];
+        double dt = segDuration / N;
+        std::vector<Eigen::Vector2d> wpts;
+        wpts.reserve(N + 1);
+        for (int j = 0; j <= N; j++) {
+            double t = seg_t + j * dt;
+            Eigen::Vector3d p = kino_path_finder_->evaluatePos(t);
+            wpts.push_back(p.head(2));
+        }
+        seg_t += segDuration;
+
+        // Build piecewise-linear DpTrajectory
+        std::vector<double> posDurs, tDurs;
+        std::vector<PolyTrajOpt::CoefficientMat<2>> posCMats;
+        std::vector<PolyTrajOpt::CoefficientMat<1>> tCMats;
+        double cumArc = 0.0;
+        for (int j = 0; j < N; j++) {
+            Eigen::Vector2d p0 = wpts[j];
+            Eigen::Vector2d p1 = wpts[j + 1];
+            double L = (p1 - p0).norm();
+            if (L < 1e-4) L = 1e-4;
+            double T = L / tgt_speed;
+
+            // posTraj piece: p(s_local) = p0 + (p1-p0)/L * s_local
+            PolyTrajOpt::CoefficientMat<2> cm2;
+            cm2.setZero();
+            cm2.col(5) = p0;
+            cm2.col(4) = (p1 - p0) / L;
+
+            // tTraj piece: s(t_local) = cumArc + (L/T) * t_local
+            PolyTrajOpt::CoefficientMat<1> cm1;
+            cm1.setZero();
+            cm1(0, 5) = cumArc;
+            cm1(0, 4) = L / T;
+
+            posDurs.push_back(L);
+            tDurs.push_back(T);
+            posCMats.push_back(cm2);
+            tCMats.push_back(cm1);
+            cumArc += L;
+        }
+
+        PolyTrajOpt::DpTrajectory dpTraj;
+        dpTraj.posTraj = PolyTrajOpt::PolyTrajectory<2>(posDurs, posCMats);
+        dpTraj.tTraj   = PolyTrajOpt::PolyTrajectory<1>(tDurs, tCMats);
+        optTraj.Traj_container.push_back(dpTraj);
+        optTraj.etas.push_back(refined_singuals[i]);
+    }
+
+    double traj_arc = optTraj.getTotalArc();
+    double traj_dur = optTraj.getTotalDuration();
+    ROS_WARN_STREAM("Direct traj arc: " << traj_arc << " dur: " << traj_dur);
     return true;
 }
 void PlanManager::publishSimTraj2Controller() {
