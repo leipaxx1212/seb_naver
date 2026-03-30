@@ -64,25 +64,29 @@ include_directories(
 
 if(ENABLE_CUDA)
 
-  set(CUDA_SEPARABLE_COMPILATION ON)
-  set(CUDA_NVCC_FLAGS ${CUDA_NVCC_FLAGS};-O3 -use_fast_math;)
-  set(CUDA_NVCC_FLAGS
-        # Jetson Orin NX
-        -gencode arch=compute_87,code=sm_87;
-        # RTX 2060
-        # -gencode arch=compute_75,code=sm_75;
-  )
+  # Use shared (dynamic) libcudart so the runtime version matches the
+  # host JetPack CUDA driver at load time.  Must be set BEFORE find_package(CUDA).
   set(CUDA_USE_STATIC_CUDA_RUNTIME OFF)
+  find_package(CUDA REQUIRED)
 
-  # find_package(CUDA REQUIRED)
+  # Native CMake CUDA language flags (replace the old FindCUDA CUDA_NVCC_FLAGS).
+  # Jetson Orin Nano / NX / AGX Orin all use SM 87.
+  set(CMAKE_CUDA_FLAGS
+      "${CMAKE_CUDA_FLAGS} -O3 --use_fast_math --generate-code arch=compute_87,code=sm_87 -cudart shared")
 
   add_library(${PROJECT_NAME}_library
     src/TerrainAnalyzer.cpp
   )
 
   add_library(cuda_computer src/TerrainBank.cu)
-  target_link_libraries(cuda_computer 
-    ${CUDA_LIBRARIES}
+  # CUDA_SEPARABLE_COMPILATION must be set as a target property when using the
+  # native CMake CUDA language (project(... CUDA)); the old CUDA_SEPARABLE_COMPILATION
+  # variable is a FindCUDA artefact and has no effect here.
+  set_target_properties(cuda_computer PROPERTIES
+    CUDA_SEPARABLE_COMPILATION ON
+  )
+  target_link_libraries(cuda_computer
+    ${CUDA_LIBRARIES}   # populated by find_package(CUDA) with dynamic libcudart path
     ${OpenCV_LIBS}
   )
 

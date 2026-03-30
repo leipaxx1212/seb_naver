@@ -47,9 +47,12 @@ private:
 
     ros::Subscriber parking_sub_, odom_sub_, swarm_traj_sub_, se2_grid_sub_, sdf_grid_sub_;
     ros::Timer exec_timer_, safety_timer_;
+    ros::Publisher status_pub_;
 
     bool have_target_, collision_with_obs_;
     bool in_swarm = true;
+    int plan_fail_count_ = 0;          // retries before abandoning a goal
+    ros::Time last_goal_reached_time_; // used to keep "Goal reached!" visible for a few seconds
     Eigen::Vector4d init_state_;
     Eigen::Vector4d end_pt_;
     Eigen::Vector2d cur_pos_;
@@ -63,6 +66,7 @@ private:
     FSM_EXEC_STATE exec_state_;
 
     void changeFSMExecState(FSM_EXEC_STATE new_state, std::string pos_call);
+    void publishStatus(const std::string& text, float r, float g, float b);
     void ParkingCallback(const geometry_msgs::PoseStamped &msg);
     void OdomCallback(const nav_msgs::Odometry& msg);
     void MapCallback(const se2_grid_msgs::SE2Grid::ConstPtr& msg);

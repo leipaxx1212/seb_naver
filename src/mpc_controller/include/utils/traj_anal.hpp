@@ -167,6 +167,7 @@ public:
       traj_duration = ugv_traj.getTotalDuration();
       use_flat = false;
       use_dp = true;
+      at_goal = false;  // reset so MPC doesn't stop immediately on new trajectory
     }
 
     std::vector<TrajPoint> getTajWps(double dt)

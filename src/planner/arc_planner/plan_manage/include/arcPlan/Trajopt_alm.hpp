@@ -56,6 +56,8 @@ class TrajOpt{
         bool isstart;
         double totalCost;
         std::string name_;
+        int diag_cb_count_ = 0; // diagnostic print counter, reset per optimization run
+        bool nan_detected_ = false; // set when cost function detects NaN; triggers earlyExit → abort outer loop
         std::vector<std::vector<Eigen::MatrixXd>> hPoly_container_;
     public:
         TrajOpt(){
@@ -226,13 +228,18 @@ class TrajOpt{
             //     std::cout << "gearPos: "<<gearPos[i].transpose()<<std::endl;
             //     std::cout << "angles: "<<angles[i]<<std::endl;}
             // }
+            diag_cb_count_ = 0; // reset per-run diagnostic counter
+            nan_detected_ = false;
             lbfgs::lbfgs_parameter_t lbfgs_params;
             lbfgs_params.mem_size = config_->mem_size;//128
-            lbfgs_params.past = config_->past; //3 
+            lbfgs_params.past = config_->past; //3
             lbfgs_params.g_epsilon = config_->g_epsilon;
             lbfgs_params.min_step = config_->min_step;
             lbfgs_params.delta = config_->delta;
             lbfgs_params.max_iterations = config_->max_iterations;
+            lbfgs_params.max_linesearch = 200;
+            // Note: do NOT set max_step; the default 1e20 allows the line search to find the natural bracket
+            // where velocity constraints create a cost wall. Limiting max_step caused LBFGSERR_MAXIMUMSTEP.
             double final_cost;
             bool flag_success = true;
             /*ALM*/
@@ -244,16 +251,20 @@ class TrajOpt{
                 x,
                 final_cost,
                 TrajOpt::almCostFunctionCallback,
-                NULL,
-                NULL,
+                NULL,                 // stepbound callback (unused)
+                TrajOpt::earlyExit,   // progress callback: aborts immediately when nan_detected_ is set
                 this,
                 lbfgs_params);
+                if (nan_detected_) {
+                    ROS_WARN_THROTTLE(1.0, "NaN/Inf detected in gradient/cost, aborting optimization");
+                    return 0;
+                }
                 if (result == lbfgs::LBFGS_CONVERGENCE ||
                 result == lbfgs::LBFGS_CANCELED ||
                 result == lbfgs::LBFGS_STOP||result == lbfgs::LBFGSERR_MAXIMUMITERATION)
                 {
-                // ROS_INFO_STREAM("se2 trajectory generation success! cost: " << final_cost );            
-                 } 
+                // ROS_INFO_STREAM("se2 trajectory generation success! cost: " << final_cost );
+                }
                 else if (result == lbfgs::LBFGSERR_MAXIMUMLINESEARCH){
                     ROS_WARN("Lbfgs: The line-search routine reaches the maximum number of evaluations.");
                     return 0;
@@ -270,7 +281,7 @@ class TrajOpt{
                 }
                 iter++;
                 if(iter > config_->amlMaxIter){
-                    ROS_WARN("Reach Max iteration");
+                    ROS_WARN_THROTTLE(1.0, "Reach Max iteration");
                     return 0;
                     break;
                 }
@@ -290,15 +301,22 @@ class TrajOpt{
                             const int k,
                             const int ls)
         {
-            ROS_INFO_STREAM("x: " << x.transpose());
-            ROS_INFO_STREAM("g: " << g.transpose());
-            ROS_INFO_STREAM("step: " << step);
-            ROS_INFO_STREAM("");
+            TrajOpt *opt = reinterpret_cast<TrajOpt *>(instance);
+            // Abort L-BFGS if cost function detected NaN/Inf — signals nan_detected_ flag
+            if (opt->nan_detected_) {
+                return 1; // triggers LBFGS_CANCELED in the outer caller
+            }
             return 0;
         }
         static inline double almCostFunctionCallback(void *func_data, const Eigen::VectorXd &x, Eigen::VectorXd &grad){
             double smcost = 0.0, timecost = 0.0, almcost = 0.0;
             TrajOpt *opt = reinterpret_cast<TrajOpt *>(func_data);
+            // Debug: check if x itself has NaN/Inf before any computation
+            for (int _xi = 0; _xi < x.size(); _xi++) {
+                if (!std::isfinite(x(_xi))) {
+                    ROS_WARN_STREAM_ONCE("x[" << _xi << "]=" << x(_xi) << " (x.size=" << x.size() << ")");
+                }
+            }
             opt->totalCost = 0.0;
             opt->robots_vis.clear();
 
@@ -409,6 +427,12 @@ class TrajOpt{
                 gdTotalt_1d[trajid] = gdC2t_1d[trajid] + gdS2t_1d[trajid];
             }
             for(int trajid = 0; trajid < opt->trajnum; trajid++) {
+                // Guard against NaN/Inf in gradient matrices before calGrads_PT — a non-finite
+                // entry would propagate through the MINCO system and produce NaN in gradAngles.
+                if (!gdTotalc_2d[trajid].allFinite()) { ROS_WARN_STREAM_ONCE("gdTotalc_2d[" << trajid << "] has NaN/Inf — zeroing"); gdTotalc_2d[trajid].setZero(); }
+                if (!gdTotalt_2d[trajid].allFinite()) { ROS_WARN_STREAM_ONCE("gdTotalt_2d[" << trajid << "] has NaN/Inf — zeroing"); gdTotalt_2d[trajid].setZero(); }
+                if (!gdTotalc_1d[trajid].allFinite()) { ROS_WARN_STREAM_ONCE("gdTotalc_1d[" << trajid << "] has NaN/Inf — zeroing"); gdTotalc_1d[trajid].setZero(); }
+                if (!gdTotalt_1d[trajid].allFinite()) { ROS_WARN_STREAM_ONCE("gdTotalt_1d[" << trajid << "] has NaN/Inf — zeroing"); gdTotalt_1d[trajid].setZero(); }
                 Eigen::MatrixXd propogate_gradp_2d, propogate_gradIni_2d, propogate_gradFin_2d;
                 opt->posOpts[trajid].calGrads_PT(gdTotalc_2d[trajid], gdTotalt_2d[trajid], propogate_gradp_2d, propogate_gradIni_2d, propogate_gradFin_2d);
                 double sg = 1.0 * opt->singual_[trajid];
@@ -468,7 +492,32 @@ class TrajOpt{
                 }
             }
             opt->totalCost += timecost;
-            return smcost + timecost + almcost;
+            double totalcost = smcost + timecost + almcost;
+            // Guard: clamp any non-finite gradient component and report the first bad index
+            for (int _gi = 0; _gi < grad.size(); _gi++) {
+                if (!std::isfinite(grad(_gi))) {
+                    ROS_WARN_STREAM_ONCE("NaN/Inf gradient at index " << _gi
+                        << " val=" << grad(_gi)
+                        << " cost=" << totalcost);
+                    grad(_gi) = 0.0;
+                }
+            }
+            if (!std::isfinite(totalcost)) {
+                ROS_WARN_STREAM_ONCE("NaN/Inf total cost: " << totalcost << " — returning 1e30 as sentinel");
+                // Set flag so earlyExit callback aborts L-BFGS on this iteration.
+                // Without this, L-BFGS continues with 1e30 cost and zeroed gradient
+                // (looks like a flat minimum), running all 40 outer iterations uselessly.
+                opt->nan_detected_ = true;
+                totalcost = 1e30;
+            }
+            // Diagnostic: print gradient norm on first few calls per optimization run
+            if (opt->diag_cb_count_ < 3) {
+                ROS_WARN_STREAM("almCB[" << opt->diag_cb_count_ << "] cost=" << totalcost
+                    << " |grad|=" << grad.norm()
+                    << " |x|=" << x.norm());
+                opt->diag_cb_count_++;
+            }
+            return totalcost;
         }
         template <typename EIGENVEC>
         void VirtualT2RealT(const EIGENVEC &VT, Eigen::VectorXd &RT)
@@ -769,7 +818,7 @@ class TrajOpt{
                             gradViolaCv = curs *(
                                           2*cross*Eigen::Vector2d(acc[1], -acc[0])/(vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm()) -
                                           6*Eigen::Vector2d(vel[0], vel[1])*cross*cross/(vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm())
-                                            )* inv_cos_xi * inv_cos_vphix; 
+                                            )* inv_cos_xi * inv_cos_vphix;
                             gradViolaCa = curs * 2 * Eigen::Vector2d(-vel[1], vel[0]) * cross / (vel.squaredNorm()*vel.squaredNorm()*vel.squaredNorm())* inv_cos_xi * inv_cos_vphix;
                             gradVel += addAlmGradPro(swc, tmu, vioCur, gradViolaCv);
                             gradAcc += addAlmGradPro(swc, tmu, vioCur, gradViolaCa);
@@ -871,7 +920,7 @@ class TrajOpt{
                                 cost += esdfWei * pena;
                                 debugEsdf += esdfWei * pena;
                                 gradPos += esdfWei * penaD * (-1.0) * gradViolaSdpos;
-                                gradVel += esdfWei * penaD * (-1.0) * 
+                                gradVel += esdfWei * penaD * (-1.0) *
                                 (sg * temp_l_Bl / vel.norm() - vel * (rotR * resPt).transpose() / (vel.squaredNorm()) )
                                 * gradViolaSdpos;
                             }
@@ -1171,7 +1220,14 @@ class TrajOpt{
             zb(0) = map_itf_->getValueGrad("zbx", pos, grad_zbx, se2_grid::InterpolationMethods::INTER_LINEAR);
             zb(1) = map_itf_->getValueGrad("zby", pos, grad_zby, se2_grid::InterpolationMethods::INTER_LINEAR);
             risk = map_itf_->getValueGrad("risk", pos, grad_risk, se2_grid::InterpolationMethods::INTER_LINEAR);
-            double c = sqrt(1.0 - zb(0)*zb(0) - zb(1)*zb(1));
+            double c_sq = 1.0 - zb(0)*zb(0) - zb(1)*zb(1);
+            if (c_sq < 1e-6) {
+                // Near-vertical slope or corrupted map data — treat as flat terrain
+                zb(0) = 0.0; zb(1) = 0.0;
+                grad_zbx.setZero(); grad_zby.setZero();
+                c_sq = 1.0;
+            }
+            double c = sqrt(c_sq);
             grad_zbz = -(grad_zbx * zb(0) + grad_zby * zb(1)) / c;
             double inv_c = 1.0 / c;
             double cyaw = cos(pos(2));
@@ -1228,7 +1284,9 @@ class TrajOpt{
                 zb(0) = map_itf_->getValue("zbx", pos, se2_grid::InterpolationMethods::INTER_LINEAR);
                 zb(1) = map_itf_->getValue("zby", pos, se2_grid::InterpolationMethods::INTER_LINEAR);
                 risk = map_itf_->getValue("risk", pos, se2_grid::InterpolationMethods::INTER_LINEAR);
-                double c = sqrt(1.0 - zb(0)*zb(0) - zb(1)*zb(1));
+                double c_sq_v = 1.0 - zb(0)*zb(0) - zb(1)*zb(1);
+                if (c_sq_v < 1e-6) { zb(0) = 0.0; zb(1) = 0.0; c_sq_v = 1.0; }
+                double c = sqrt(c_sq_v);
                 double inv_c = 1.0 / c;
                 double cyaw = cos(pos(2));
                 double syaw = sin(pos(2));
