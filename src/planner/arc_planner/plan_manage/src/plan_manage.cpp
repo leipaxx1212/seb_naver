@@ -108,8 +108,8 @@ bool PlanManager::process(){
         }
     }
 
-    std::cout<<"start_state_ "<<start_state_.transpose()<<std::endl;
-    std::cout<<"end_state_ "<<end_state_.transpose()<<std::endl;
+    ROS_DEBUG_STREAM("start_state_ " << start_state_.transpose());
+    ROS_DEBUG_STREAM("end_state_ " << end_state_.transpose());
     std::vector<Eigen::Vector4d> start_goal;
     start_goal.push_back(iniFs);
     start_goal.push_back(finFs);

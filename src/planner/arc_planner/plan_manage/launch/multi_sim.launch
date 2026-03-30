@@ -31,7 +31,7 @@
     </node> -->
 
     <!-- map generator: flat ground with random pillar obstacles -->
-    <node pkg="map_generator" name="map_generator_easy" type="map_generator_easy.py" output="screen" respawn="true">
+    <node pkg="map_generator" name="map_generator_easy" type="map_generator_easy.py" output="screen" respawn="true" respawn_delay="30">
         <param name="map/x_size" value="40"/>
         <param name="map/y_size" value="40"/>
         <param name="map/z_size" value="3"/>

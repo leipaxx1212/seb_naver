@@ -111,6 +111,12 @@ void MPC::rcvDPTrajCallBack(mpc_controller::DPtrajContainerConstPtr msg){
     new_traj_analyzer.setTraj(msg);
     receive_traj = true;
     has_output = false;
+    // Reset warm-start to current robot state + zero controls.
+    // Stale warm-start from a completed trajectory causes the QP to become
+    // infeasible at the new start state, triggering "conic process failed".
+    DM cur_state = DM({now_state.x, now_state.y, now_state.theta});
+    X_sol = repmat(cur_state, 1, Npre);
+    U_sol = repmat(DM({0.0, 0.0}), 1, Npre);
 }
 void MPC::rcvOdomCallBack(nav_msgs::OdometryPtr msg)
 {
@@ -296,23 +302,31 @@ void MPC::getCmd(void)
     nlp.set_value(X_0, x_0);
     nlp.set_initial(X, X_sol);
     nlp.set_initial(U, U_sol);
+
+    // Suppress CasADi verbose output: redirect fd-level stdout+stderr before solver setup
+    // (nlp.solver() and nlp.solve() both print; stderr must also be suppressed)
+    int saved_stdout_fd = dup(STDOUT_FILENO);
+    int saved_stderr_fd = dup(STDERR_FILENO);
+    int devnull_fd = open("/dev/null", O_WRONLY);
+    fflush(stdout); fflush(stderr);
+    dup2(devnull_fd, STDOUT_FILENO);
+    dup2(devnull_fd, STDERR_FILENO);
+    close(devnull_fd);
+    std::streambuf* saved_cout = std::cout.rdbuf(null_stream.rdbuf());
+    std::streambuf* saved_cerr = std::cerr.rdbuf(null_stream.rdbuf());
+
     nlp.solver("qrsqp", options);
     nlp.minimize(J);
 
-    // Suppress CasADi verbose output: redirect fd-level stdout so C printf inside CasADi is silenced
-    int saved_stdout_fd = dup(STDOUT_FILENO);
-    int devnull_fd = open("/dev/null", O_WRONLY);
-    fflush(stdout);
-    dup2(devnull_fd, STDOUT_FILENO);
-    close(devnull_fd);
-    std::streambuf* saved_cout = std::cout.rdbuf(null_stream.rdbuf());
     try
     {
         const casadi::OptiSol sol = nlp.solve();
-        fflush(stdout);
+        fflush(stdout); fflush(stderr);
         dup2(saved_stdout_fd, STDOUT_FILENO);
-        close(saved_stdout_fd);
+        dup2(saved_stderr_fd, STDERR_FILENO);
+        close(saved_stdout_fd); close(saved_stderr_fd);
         std::cout.rdbuf(saved_cout);
+        std::cerr.rdbuf(saved_cerr);
 
         X_sol = sol.value(X);
         U_sol = sol.value(U);
@@ -323,10 +337,12 @@ void MPC::getCmd(void)
     }
     catch(const std::exception& e)
     {
-        fflush(stdout);
+        fflush(stdout); fflush(stderr);
         dup2(saved_stdout_fd, STDOUT_FILENO);
-        close(saved_stdout_fd);
+        dup2(saved_stderr_fd, STDERR_FILENO);
+        close(saved_stdout_fd); close(saved_stderr_fd);
         std::cout.rdbuf(saved_cout);
+        std::cerr.rdbuf(saved_cerr);
         ROS_WARN_STREAM_ONCE("MPC solver exception: " << e.what());
     }
     

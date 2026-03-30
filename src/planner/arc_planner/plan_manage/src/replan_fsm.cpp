@@ -141,16 +141,25 @@ void ReplanFSM::execFSMCallback(const ros::TimerEvent &e)
             planner_.setInitStateAndInput(init_state_, start_time);
             planner_.setParkingEnd(end_pt_);
             bool plan_ok = false;
+            bool map_exception = false;
             try {
                 plan_ok = planner_.process();
             } catch (const std::exception& e) {
-                ROS_WARN("planner_.process() threw: %s (map not ready?)", e.what());
+                ROS_WARN_THROTTLE(1.0, "planner_.process() threw: %s (map not ready?)", e.what());
+                map_exception = true;
+            }
+            if(map_exception) {
+                // Map not ready yet — wait briefly and retry without burning a retry count
+                ros::Duration(0.3).sleep();
+                changeFSMExecState(SEQUENTIAL_START, "FSM");
+                goto force_return;
             }
             if(!plan_ok){
                 plan_fail_count_++;
                 if(plan_fail_count_ < 4) {
-                    // Keep have_target_=true so WAIT_TARGET immediately retries
-                    ROS_WARN("Planning failed (attempt %d/3), retrying...", plan_fail_count_);
+                    // Wait 0.5s before retry to let map settle at new car position
+                    ROS_WARN("Planning failed (attempt %d/3), retrying in 0.5s...", plan_fail_count_);
+                    ros::Duration(0.5).sleep();
                     changeFSMExecState(WAIT_TARGET, "FSM");
                 } else {
                     ROS_WARN("Planning failed 3 times for this goal, giving up.");
